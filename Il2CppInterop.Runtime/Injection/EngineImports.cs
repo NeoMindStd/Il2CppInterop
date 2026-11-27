@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -19,18 +20,21 @@ internal static unsafe class EngineImports
 
     private static readonly Lazy<State?> s_State = new(CreateState, LazyThreadSafetyMode.ExecutionAndPublication);
 
+    // Slots are found per export before any of them are swapped, so they are kept until Swap runs
+    private static readonly ConcurrentDictionary<IntPtr, IntPtr[]> s_Slots = new();
+
     /// <summary>
     ///     Engine module, its writable sections and how many exports share each export address
     /// </summary>
     private sealed record State(ProcessModule Engine, List<(IntPtr Start, int Size)> Writable, Dictionary<IntPtr, int> ExportCounts);
 
     /// <summary>
-    ///     Find the engine's import slot for an il2cpp export
+    ///     Find the engine's import slots for an il2cpp export
     /// </summary>
     /// <param name="exportName">Name of the il2cpp export</param>
-    /// <param name="slot">Address of the engine's pointer to it</param>
-    /// <param name="export">Address of the export, which is what the slot holds</param>
-    /// <returns>True when exactly one slot holds an export no other export shares</returns>
+    /// <param name="slot">Address of the first slot holding it, which <see cref="Swap" /> widens to the rest</param>
+    /// <param name="export">Address of the export, which is what the slots hold</param>
+    /// <returns>True when a slot was found for an export no other export shares</returns>
     public static bool TryFindSlot(string exportName, out IntPtr slot, out IntPtr export)
     {
         slot = IntPtr.Zero;
@@ -44,28 +48,46 @@ internal static unsafe class EngineImports
         }
 
         var found = FindPointerSlots(state.Writable, export);
-        if (found.Count != 1)
+        if (found.Count == 0)
         {
-            Logger.Instance.LogWarning("{Module} holds {Count} pointers to {Export}, expected one", EngineModuleName, found.Count, exportName);
+            Logger.Instance.LogWarning("{Module} holds no pointer to {Export}", EngineModuleName, exportName);
             return false;
         }
 
+        // An engine that resolves the API into more than one table holds a pointer per copy
+        if (found.Count > 1)
+            Logger.Instance.LogDebug("{Module} holds {Count} pointers to {Export}, every one of them is redirected",
+                EngineModuleName, found.Count, exportName);
+
+        s_Slots[export] = found.ToArray();
         slot = found[0];
         return true;
     }
 
     /// <summary>
-    ///     Point an engine import slot at a handler
+    ///     Point every engine import slot for an export at a handler
     /// </summary>
-    /// <param name="exportName">Export the slot belongs to, for the log</param>
-    /// <param name="slot">Slot from <see cref="TryFindSlot" /></param>
-    /// <param name="export">Value the slot holds now</param>
+    /// <param name="exportName">Export the slots belong to, for the log</param>
+    /// <param name="slot">Slot from <see cref="TryFindSlot" />, used when its slots were not kept</param>
+    /// <param name="export">Value the slots hold now</param>
     /// <param name="handler">Function the engine calls from now on</param>
     public static void Swap(string exportName, IntPtr slot, IntPtr export, IntPtr handler)
     {
-        Interlocked.CompareExchange(ref *(IntPtr*)slot, handler, export);
-        Logger.Instance.LogTrace("Engine import of {Export} at {Module}+0x{Rva} now reaches an injection handler", exportName,
-            EngineModuleName, (slot - s_State.Value!.Engine.BaseAddress).ToString("X"));
+        var engine = s_State.Value!.Engine.BaseAddress;
+        foreach (var target in s_Slots.TryGetValue(export, out var found) ? found : [slot])
+        {
+            // Leaving a slot that stopped holding the export keeps a value that merely looked like
+            // the import from being overwritten
+            if (Interlocked.CompareExchange(ref *(IntPtr*)target, handler, export) != export)
+            {
+                Logger.Instance.LogDebug("{Module}+0x{Rva} stopped holding {Export} and was left alone", EngineModuleName,
+                    (target - engine).ToString("X"), exportName);
+                continue;
+            }
+
+            Logger.Instance.LogTrace("Engine import of {Export} at {Module}+0x{Rva} now reaches an injection handler", exportName,
+                EngineModuleName, (target - engine).ToString("X"));
+        }
     }
 
     private static State? CreateState()
