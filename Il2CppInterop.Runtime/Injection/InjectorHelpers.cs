@@ -206,22 +206,34 @@ namespace Il2CppInterop.Runtime.Injection
 
         private static d_ClassInit FindClassInit()
         {
-            static nint GetClassInitSubstitute()
+            static d_ClassInit FromPointer(nint classInit)
+            {
+                Logger.Instance.LogInformation("Class::Init found at GameAssembly+0x{Rva}", (classInit - Il2CppModule.BaseAddress).ToString("X"));
+                return Marshal.GetDelegateForFunctionPointer<d_ClassInit>(classInit);
+            }
+
+            static d_ClassInit GetClassInitSubstitute()
             {
                 if (TryGetIl2CppExport("mono_class_instance_size", out nint classInit))
                 {
                     Logger.Instance.LogTrace("Picked mono_class_instance_size as a Class::Init substitute");
-                    return classInit;
+                    return FromPointer(classInit);
                 }
                 if (TryGetIl2CppExport("mono_class_setup_vtable", out classInit))
                 {
                     Logger.Instance.LogTrace("Picked mono_class_setup_vtable as a Class::Init substitute");
-                    return classInit;
+                    return FromPointer(classInit);
+                }
+                // Looking up a method runs Class::Init first. An empty name matches no method, so this only initializes the class.
+                if (TryGetIl2CppExport(nameof(IL2CPP.il2cpp_class_get_method_from_name), out _))
+                {
+                    Logger.Instance.LogTrace("Picked il2cpp_class_get_method_from_name as a Class::Init substitute");
+                    return klass => IL2CPP.il2cpp_class_get_method_from_name((IntPtr)klass, "", -1);
                 }
                 if (TryGetIl2CppExport(nameof(IL2CPP.il2cpp_class_has_references), out classInit))
                 {
                     Logger.Instance.LogTrace("Picked il2cpp_class_has_references as a Class::Init substitute");
-                    return classInit;
+                    return FromPointer(classInit);
                 }
 
                 Logger.Instance.LogTrace("GameAssembly.dll: 0x{Il2CppModuleAddress}", Il2CppModule.BaseAddress.ToInt64().ToString("X2"));
@@ -252,15 +264,11 @@ namespace Il2CppInterop.Runtime.Injection
                     Logger.Instance.LogTrace("Class::Init found through mono_class_instance_size");
             }
 
-            if (pClassInit == 0)
-            {
-                Logger.Instance.LogWarning("Class::Init signatures have been exhausted, using a substitute!");
-                pClassInit = GetClassInitSubstitute();
-            }
+            if (pClassInit != 0)
+                return FromPointer(pClassInit);
 
-            Logger.Instance.LogInformation("Class::Init found at GameAssembly+0x{Rva}", (pClassInit - Il2CppModule.BaseAddress).ToString("X"));
-
-            return Marshal.GetDelegateForFunctionPointer<d_ClassInit>(pClassInit);
+            Logger.Instance.LogWarning("Class::Init signatures have been exhausted, using a substitute!");
+            return GetClassInitSubstitute();
         }
         #endregion
     }

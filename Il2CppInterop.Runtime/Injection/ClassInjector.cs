@@ -278,9 +278,11 @@ public static unsafe partial class ClassInjector
         if (baseClassPointer.IsGeneric)
             throw new ArgumentException($"Base class {baseType} is generic and can't be inherited from");
 
-        // il2cpp compiles calls and casts on a sealed class as direct, so game code never reaches the injected class through it
-        if ((baseClassPointer.Flags & Il2CppClassAttributes.TYPE_ATTRIBUTE_SEALED) != 0)
-            Logger.Instance.LogWarning("Base class {BaseType} is sealed in il2cpp, game code will not see {Type} through it", baseType, type);
+        // Game code only casts to its own classes, so the checks to widen are against the nearest base that is not injected
+        var gameBase = baseClassPointer;
+        while (gameBase.Image == InjectorHelpers.InjectedImage.ImagePointer)
+            gameBase = UnityVersionHandler.Wrap(gameBase.Parent);
+        var sealedBase = (gameBase.Flags & Il2CppClassAttributes.TYPE_ATTRIBUTE_SEALED) != 0 ? gameBase : null;
 
         if ((baseClassPointer.Flags & Il2CppClassAttributes.TYPE_ATTRIBUTE_INTERFACE) != 0)
             throw new ArgumentException($"Base class {baseType} is an interface and can't be inherited from");
@@ -326,6 +328,10 @@ public static unsafe partial class ClassInjector
         classPointer.HasReferences = baseClassPointer.HasReferences;
 
         classPointer.Flags = baseClassPointer.Flags; // todo: adjust flags?
+        if (type.IsSealed)
+            classPointer.Flags |= Il2CppClassAttributes.TYPE_ATTRIBUTE_SEALED;
+        else
+            classPointer.Flags &= ~Il2CppClassAttributes.TYPE_ATTRIBUTE_SEALED;
 
         // An injected abstract class leaves its abstract methods as null vtable slots, a derived injection only fills those
         // when the flag says the base is abstract
@@ -647,6 +653,8 @@ public static unsafe partial class ClassInjector
         InjectorHelpers.AddTypeToLookup(type, classPointer.Pointer);
         InjectedScriptNames.EnsurePatched();
         CustomAttributeSupport.Register(type, classPointer.Pointer);
+        if (sealedBase != null)
+            SealedBases.Register(sealedBase, classPointer.Pointer, type);
 
         if (options.LogSuccess)
             Logger.Instance.LogInformation("Registered mono type {Type} in il2cpp domain", type);
