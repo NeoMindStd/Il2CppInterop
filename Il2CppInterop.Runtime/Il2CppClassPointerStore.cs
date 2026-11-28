@@ -119,7 +119,8 @@ public static class Il2CppClassPointerStore<T>
                 NativeClassPtr =
                     IL2CPP.GetIl2CppNestedType(Il2CppClassPointerStore.GetNativeClassPointer(targetType.DeclaringType),
                         name);
-            else
+            // An enum a plugin declares has no il2cpp image to look in. It only gets a class once it is injected.
+            else if (IL2CPP.GetIl2CppImage(assemblyName) != IntPtr.Zero)
                 NativeClassPtr =
                     IL2CPP.GetIl2CppClass(assemblyName, @namespace, name);
         }
