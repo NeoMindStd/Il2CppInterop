@@ -616,12 +616,13 @@ public static unsafe partial class IL2CPP
         return TypeHasIl2CppArrayBase(type.BaseType);
     }
 
-    // this is called if there's no actual il2cpp_gc_wbarrier_set_field()
+    // Legacy setters use this when the generator cannot find the barrier export.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FieldWriteWbarrierStub(IntPtr obj, IntPtr targetAddress, IntPtr value)
     {
-        // ignore obj
-        *(IntPtr*)targetAddress = value;
+        // Offline generation can miss an export made available during startup.
+        // Use the runtime check so legacy setters also notify incremental GC.
+        WriteReference(obj, targetAddress, value);
     }
 
     // Older il2cpp builds have no barrier export, the generator makes the same choice when it writes setters
