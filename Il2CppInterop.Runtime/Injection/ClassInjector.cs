@@ -471,13 +471,20 @@ public static unsafe partial class ClassInjector
 
         var abstractV = 0;
 
-        INativeMethodInfoStruct HandleAbstractMethod(int position)
+        INativeMethodInfoStruct HandleAbstractMethod(int position, bool requireSlotMatch = false)
         {
             if (!extendsAbstract) throw new NullReferenceException("VTable method was null even though base type isn't abstract");
 
             if (abstractV >= abstractBaseMethods.Count) throw new Exception($"abstract slot {position} has no base method");
 
-            var nativeMethodInfoStruct = abstractBaseMethods[abstractV++];
+            // Newer players populate abstract slots with an error stub instead
+            // of null. Its metadata contains the stub's name, not the abstract
+            // declaration. Recover by slot before attempting override matching.
+            var nativeMethodInfoStruct = abstractBaseMethods.SingleOrDefault(method => method.Slot == position)
+                ?? (requireSlotMatch
+                    ? throw new Exception($"abstract error stub at slot {position} has no matching declaration")
+                    : abstractBaseMethods[abstractV]);
+            abstractV++;
 
             vTablePointer[position].method = nativeMethodInfoStruct.MethodInfoPointer;
             vTablePointer[position].methodPtr = nativeMethodInfoStruct.MethodPointer;
@@ -502,9 +509,11 @@ public static unsafe partial class ClassInjector
                 baseMethod = UnityVersionHandler.Wrap(vTablePointer[i].method);
             }
 
-            if (baseMethod.Name == IntPtr.Zero)
+            var isAbstractErrorStub = extendsAbstract &&
+                Marshal.PtrToStringUTF8(baseMethod.Name) == "EntryPointNotFoundMethodStub";
+            if (baseMethod.Name == IntPtr.Zero || isAbstractErrorStub)
             {
-                baseMethod = HandleAbstractMethod(i);
+                baseMethod = HandleAbstractMethod(i, isAbstractErrorStub);
             }
 
             var methodName = Marshal.PtrToStringUTF8(baseMethod.Name);
