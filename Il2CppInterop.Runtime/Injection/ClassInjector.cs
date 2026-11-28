@@ -481,9 +481,13 @@ public static unsafe partial class ClassInjector
         {
             if (!extendsAbstract) throw new NullReferenceException("VTable method was null even though base type isn't abstract");
 
-            if (abstractV >= abstractBaseMethods.Count) throw new Exception($"abstract slot {position} has no base method");
-
-            var nativeMethodInfoStruct = abstractBaseMethods[abstractV++];
+            // An abstract method records the slot it fills, which is exact where declaration order is not
+            var nativeMethodInfoStruct = abstractBaseMethods.Find(method => method.Slot == position);
+            if (nativeMethodInfoStruct == null)
+            {
+                if (abstractV >= abstractBaseMethods.Count) throw new Exception($"abstract slot {position} has no base method");
+                nativeMethodInfoStruct = abstractBaseMethods[abstractV++];
+            }
 
             vTablePointer[position].method = nativeMethodInfoStruct.MethodInfoPointer;
             vTablePointer[position].methodPtr = nativeMethodInfoStruct.MethodPointer;
@@ -499,7 +503,7 @@ public static unsafe partial class ClassInjector
 
             INativeMethodInfoStruct baseMethod;
 
-            if (baseVTablePointer[i].method == default)
+            if (baseVTablePointer[i].method == default || extendsAbstract && IsEntryPointStub(baseVTablePointer[i].method))
             {
                 baseMethod = HandleAbstractMethod(i);
             }
@@ -722,6 +726,13 @@ public static unsafe partial class ClassInjector
         Logger.Instance.LogDebug("Bound {Method} of {Type} to the il2cpp slot by name, its parameters could not be confirmed",
             candidates[0], type);
         return candidates[0];
+    }
+
+    // Unity 6000.5 fills an abstract slot with il2cpp's entry point stub instead of leaving it empty. Calling the stub
+    // throws EntryPointNotFoundException, so an override has to replace it like an empty slot.
+    private static bool IsEntryPointStub(Il2CppMethodInfo* method)
+    {
+        return Marshal.PtrToStringUTF8(UnityVersionHandler.Wrap(method).Name) == "EntryPointNotFoundMethodStub";
     }
 
     // A method that matches the name of an il2cpp slot but not its signature is silently never called,
